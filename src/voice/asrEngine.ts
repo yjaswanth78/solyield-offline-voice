@@ -4,7 +4,7 @@ import type { TranscriptResult } from './types';
 
 export class AsrEngine {
   private transcriber: any = null;
-  private modelId = 'onnx-community/whisper-tiny.en';
+  private modelId = 'onnx-community/whisper-base.en';
 
   async initialize(
     modelId?: string,

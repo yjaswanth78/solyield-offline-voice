@@ -62,7 +62,7 @@ src/
 │   └── audio.ts            # 16 kHz mono decoding, RMS silence & clipping checks
 ├── voice/
 │   ├── types.ts            # Portable VoiceEngine & AgentAdapter TypeScript interfaces
-│   ├── asrEngine.ts        # Whisper tiny.en (q8 ONNX) wrapper + silence guard
+│   ├── asrEngine.ts        # Whisper base.en (q8 ONNX) wrapper + silence guard
 │   ├── ttsEngine.ts        # Kokoro-82M (q8 ONNX) wrapper
 │   ├── normalizer.ts       # Technical speech normalizer & sentence splitter
 │   ├── postProcessor.ts    # Conservative unit formatter & critical token extractor
@@ -91,7 +91,7 @@ src/
 
 | Role | Model | Format / Quantization | License | Runtime |
 | :--- | :--- | :--- | :--- | :--- |
-| ASR | `onnx-community/whisper-tiny.en` | ONNX (`q8`) | MIT | `@huggingface/transformers` (Apache-2.0) |
+| ASR | `onnx-community/whisper-base.en` | ONNX (`q8`) | MIT | `@huggingface/transformers` (Apache-2.0) |
 | TTS | `onnx-community/Kokoro-82M-v1.0-ONNX` | ONNX (`q8`) | Apache-2.0 | `kokoro-js` (Apache-2.0) |
 
 All models, voices, and runtime dependencies permit commercial use and closed-source mobile redistribution.

@@ -2,11 +2,11 @@
   "models": [
     {
       "role": "asr",
-      "name": "onnx-community/whisper-tiny.en",
+      "name": "onnx-community/whisper-base.en",
       "version_or_revision": "main (q8 ONNX)",
       "format": "ONNX",
       "quantization": "q8",
-      "source_url": "https://huggingface.co/onnx-community/whisper-tiny.en",
+      "source_url": "https://huggingface.co/onnx-community/whisper-base.en",
       "sha256": "",
       "download_bytes": null,
       "installed_bytes": null,
