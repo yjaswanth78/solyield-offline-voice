@@ -11,7 +11,11 @@ export class OfflineVoiceEngine implements VoiceEngine {
   private nextId = 1;
   private pending = new Map<
     number,
-    { resolve: (value: any) => void; reject: (err: Error) => void }
+    {
+      resolve: (value: any) => void;
+      reject: (err: Error) => void;
+      onProgress?: (msg: string) => void;
+    }
   >();
   private currentSource: AudioBufferSourceNode | null = null;
   private audioCtx: AudioContext | null = null;
@@ -22,9 +26,15 @@ export class OfflineVoiceEngine implements VoiceEngine {
         type: 'module',
       });
       this.worker.onmessage = (event: MessageEvent) => {
-        const { id, ok, result, error } = event.data;
+        const { id, type, message, ok, result, error } = event.data;
         const entry = this.pending.get(id);
         if (!entry) return;
+
+        if (type === 'progress') {
+          entry.onProgress?.(message);
+          return;
+        }
+
         this.pending.delete(id);
         if (ok) entry.resolve(result);
         else entry.reject(new Error(error || 'Worker error'));
@@ -39,47 +49,74 @@ export class OfflineVoiceEngine implements VoiceEngine {
     return this.worker;
   }
 
-  private callWorker<T>(payload: Record<string, any>): Promise<T> {
+  private callWorker<T>(
+    payload: Record<string, any>,
+    onProgress?: (msg: string) => void
+  ): Promise<T> {
     const id = this.nextId++;
     const worker = this.getWorker();
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      this.pending.set(id, { resolve, reject, onProgress });
       worker.postMessage({ id, ...payload });
     });
   }
 
-  async initialize(config?: VoiceConfig): Promise<void> {
-    await this.callWorker({
-      type: 'init',
-      asrModel: config?.asrModel,
-      ttsModel: config?.ttsModel,
-    });
+  async initialize(
+    config?: VoiceConfig,
+    onProgress?: (msg: string) => void
+  ): Promise<void> {
+    await this.callWorker(
+      {
+        type: 'init',
+        asrModel: config?.asrModel,
+        ttsModel: config?.ttsModel,
+      },
+      onProgress
+    );
   }
 
   async transcribe(
     audio: Float32Array,
     _sampleRate: number,
-    domainPrompt?: string
+    domainPrompt?: string,
+    onProgress?: (msg: string) => void
   ): Promise<TranscriptResult> {
-    return this.callWorker<TranscriptResult>({
-      type: 'transcribe',
-      audio,
-      domainPrompt,
-    });
+    return this.callWorker<TranscriptResult>(
+      {
+        type: 'transcribe',
+        audio,
+        domainPrompt,
+      },
+      onProgress
+    );
   }
 
-  async synthesize(text: string, options?: VoiceOptions): Promise<AudioResult> {
-    return this.callWorker<AudioResult>({
-      type: 'synthesize',
-      text,
-      voice: options?.voice,
-      speed: options?.speed,
-    });
+  async synthesize(
+    text: string,
+    options?: VoiceOptions,
+    onProgress?: (msg: string) => void
+  ): Promise<AudioResult> {
+    return this.callWorker<AudioResult>(
+      {
+        type: 'synthesize',
+        text,
+        voice: options?.voice,
+        speed: options?.speed,
+      },
+      onProgress
+    );
   }
 
-  playAudio(audio: Float32Array, sampleRate: number, onEnded?: () => void): void {
+  async playAudio(
+    audio: Float32Array,
+    sampleRate: number,
+    onEnded?: () => void
+  ): Promise<void> {
     this.cancel();
     this.audioCtx = new AudioContext({ sampleRate });
+    if (this.audioCtx.state === 'suspended') {
+      await this.audioCtx.resume();
+    }
     const buffer = this.audioCtx.createBuffer(1, audio.length, sampleRate);
     buffer.getChannelData(0).set(audio);
 

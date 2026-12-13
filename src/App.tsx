@@ -93,7 +93,7 @@ export default function App() {
   async function ensureInit() {
     const start = performance.now();
     setStatus('Loading offline AI models in background worker...');
-    await engineRef.current.initialize();
+    await engineRef.current.initialize(undefined, (msg) => setStatus(msg));
     setColdStartMs(Math.round(performance.now() - start));
     setStatus('Ready (100% On-Device)');
   }
@@ -167,7 +167,9 @@ export default function App() {
       setAudioQuality(quality);
 
       const prompt = useDomainPrompt ? domainPrompt : undefined;
-      const res = await engineRef.current.transcribe(audio, 16000, prompt);
+      const res = await engineRef.current.transcribe(audio, 16000, prompt, (msg) =>
+        setStatus(msg)
+      );
 
       if (res.isSilence) {
         setRawTranscript('[Silence / no speech detected]');
@@ -196,10 +198,11 @@ export default function App() {
       if (sentences.length === 0) return;
 
       const totalStart = performance.now();
-      let nextPromise = engineRef.current.synthesize(sentences[0], {
-        voice: voiceId,
-        speed,
-      });
+      let nextPromise = engineRef.current.synthesize(
+        sentences[0],
+        { voice: voiceId, speed },
+        (msg) => setStatus(msg)
+      );
 
       for (let i = 0; i < sentences.length; i++) {
         if (ttsCancelRef.current) break;
@@ -212,15 +215,16 @@ export default function App() {
 
         // Pre-synthesize the next sentence while the current one plays
         if (i + 1 < sentences.length) {
-          nextPromise = engineRef.current.synthesize(sentences[i + 1], {
-            voice: voiceId,
-            speed,
-          });
+          nextPromise = engineRef.current.synthesize(
+            sentences[i + 1],
+            { voice: voiceId, speed },
+            (msg) => setStatus(msg)
+          );
         }
 
         setStatus(`Speaking (${i + 1}/${sentences.length})...`);
         await new Promise<void>((resolve) => {
-          engineRef.current.playAudio(audioRes.audio, audioRes.sampleRate, resolve);
+          void engineRef.current.playAudio(audioRes.audio, audioRes.sampleRate, resolve);
         });
       }
 

@@ -6,20 +6,46 @@ export class AsrEngine {
   private transcriber: any = null;
   private modelId = 'onnx-community/whisper-tiny.en';
 
-  async initialize(modelId?: string): Promise<void> {
+  async initialize(
+    modelId?: string,
+    onProgress?: (msg: string) => void
+  ): Promise<void> {
     if (modelId) this.modelId = modelId;
-    if (!this.transcriber) {
+    if (this.transcriber) return;
+
+    const progress_callback = (info: any) => {
+      if (info?.status === 'progress' && typeof info.progress === 'number') {
+        onProgress?.(`Loading Whisper ASR: ${Math.round(info.progress)}%`);
+      }
+    };
+
+    try {
+      const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
       this.transcriber = await pipeline(
         'automatic-speech-recognition',
         this.modelId,
-        { dtype: 'q8' }
+        {
+          dtype: 'q8',
+          device: hasWebGpu ? 'webgpu' : 'wasm',
+          progress_callback,
+        }
+      );
+    } catch {
+      this.transcriber = await pipeline(
+        'automatic-speech-recognition',
+        this.modelId,
+        { dtype: 'q8', device: 'wasm', progress_callback }
       );
     }
   }
 
-  async transcribe(audio: Float32Array, domainPrompt?: string): Promise<TranscriptResult> {
+  async transcribe(
+    audio: Float32Array,
+    domainPrompt?: string,
+    onProgress?: (msg: string) => void
+  ): Promise<TranscriptResult> {
     if (!this.transcriber) {
-      await this.initialize();
+      await this.initialize(undefined, onProgress);
     }
 
     if (isAudioSilent(audio)) {

@@ -62,7 +62,7 @@ export class MockSolarAgent implements AgentAdapter {
       response =
         'Panel cleaning for PV-1024 is scheduled for 06:30 AM IST before peak irradiance.';
     } else {
-      response = `Logged your report for ${state.lastSite}: "${input.message}". Ask about generation, alarm 039, MPPT voltage, BESS-07, or service cost.`;
+      response = `No matching offline record for "${input.message}". Ask about ${state.lastSite} generation, alarm 039, MPPT voltage, BESS-07 SOC, grid export, panel cleaning, or service cost (INR/USD).`;
     }
 
     this.sessions.set(input.sessionId, state);
