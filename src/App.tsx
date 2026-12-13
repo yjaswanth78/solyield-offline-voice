@@ -1,62 +1,150 @@
-import { useRef, useState } from 'react';
-import { decodeAudioTo16kHz } from './utils/audio';
+import { useEffect, useRef, useState } from 'react';
+import { analyzeAudioQuality, decodeAudioTo16kHz, type AudioQualityReport } from './utils/audio';
 import { MockSolarAgent } from './voice/mockAgent';
 import { normalizeForSpeech } from './voice/normalizer';
+import { extractCriticalTokens, formatSolarUnits } from './voice/postProcessor';
 import { OfflineVoiceEngine } from './voice/voiceEngine';
 
 type Tab = 'asr' | 'tts' | 'chat';
 
-const DOMAIN_PROMPT =
+const DEFAULT_DOMAIN_PROMPT =
   'Solar PV plant, inverter, MPPT, string, kW, kWh, kWp, MWp, VDC, VAC, BESS, SOC, PV-1024, BESS-07, alarm 039.';
+
+const TTS_PRESETS = [
+  {
+    label: 'Generation Report',
+    text: 'Site PV-1024 generated 125.4 kWh yesterday versus 140 kWh expected.',
+  },
+  {
+    label: 'Safety & Alarm 039',
+    text: 'Alarm 039 active on inverter 2. **Do not restart** until DC isolation is verified.',
+  },
+  {
+    label: 'BESS Negative Power',
+    text: 'BESS-07 SOC is 85%, discharging at -2.5 kW. Visit cost: INR 12,500 at 09:15 AM IST.',
+  },
+  {
+    label: 'Everyday Non-Solar',
+    text: 'I bought a piece of string and a new backpack for my weekend trip.',
+  },
+];
+
+const VOICES = [
+  { id: 'af_heart', label: 'Heart (US Female)' },
+  { id: 'af_bella', label: 'Bella (US Female)' },
+  { id: 'am_adam', label: 'Adam (US Male)' },
+  { id: 'bf_emma', label: 'Emma (UK Female)' },
+  { id: 'bm_george', label: 'George (UK Male)' },
+];
 
 export default function App() {
   const engineRef = useRef(new OfflineVoiceEngine());
   const agentRef = useRef(new MockSolarAgent());
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const meterAnimRef = useRef<number | null>(null);
+  const meterCtxRef = useRef<AudioContext | null>(null);
 
   const [tab, setTab] = useState<Tab>('asr');
-  const [status, setStatus] = useState('Not initialized (click Initialize or run any mode)');
-  const [useDomainPrompt, setUseDomainPrompt] = useState(true);
+  const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const [status, setStatus] = useState('Idle — click Initialize or run any mode');
+  const [coldStartMs, setColdStartMs] = useState<number | null>(null);
   const [isRecording, setIsRecording] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
+
+  // Domain adaptation controls
+  const [useDomainPrompt, setUseDomainPrompt] = useState(true);
+  const [useUnitFormatting, setUseUnitFormatting] = useState(true);
+  const [domainPrompt, setDomainPrompt] = useState(DEFAULT_DOMAIN_PROMPT);
+  const [showGlossary, setShowGlossary] = useState(false);
 
   // ASR state
   const [rawTranscript, setRawTranscript] = useState('');
   const [editableTranscript, setEditableTranscript] = useState('');
   const [asrLatency, setAsrLatency] = useState<number | null>(null);
+  const [audioQuality, setAudioQuality] = useState<AudioQualityReport | null>(null);
 
   // TTS state
-  const [ttsInput, setTtsInput] = useState(
-    'Site PV-1024 generated 125.4 kWh yesterday. Alarm 039: **Do not restart**.'
-  );
+  const [ttsInput, setTtsInput] = useState(TTS_PRESETS[1].text);
   const [normalizedText, setNormalizedText] = useState('');
   const [ttsLatency, setTtsLatency] = useState<number | null>(null);
+  const [voiceId, setVoiceId] = useState('af_heart');
+  const [speed, setSpeed] = useState(1.0);
 
   // Chat state
-  const [history, setHistory] = useState<Array<{ role: 'user' | 'agent'; text: string }>>([]);
+  const [history, setHistory] = useState<
+    Array<{ role: 'user' | 'agent'; text: string; time: string }>
+  >([]);
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   async function ensureInit() {
-    setStatus('Loading offline AI models (first time downloads to browser cache)...');
-    await new Promise((r) => setTimeout(r, 30));
+    const start = performance.now();
+    setStatus('Loading offline AI models in background worker...');
     await engineRef.current.initialize();
-    setStatus('Ready (100% Offline in Browser)');
+    setColdStartMs(Math.round(performance.now() - start));
+    setStatus('Ready (100% On-Device)');
+  }
+
+  function stopMicMeter() {
+    if (meterAnimRef.current) cancelAnimationFrame(meterAnimRef.current);
+    meterAnimRef.current = null;
+    if (meterCtxRef.current) {
+      meterCtxRef.current.close().catch(() => {});
+      meterCtxRef.current = null;
+    }
+    setMicLevel(0);
   }
 
   async function startRecording() {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const recorder = new MediaRecorder(stream);
-    chunksRef.current = [];
-    recorder.ondataavailable = (e) => e.data.size > 0 && chunksRef.current.push(e.data);
-    recorderRef.current = recorder;
-    recorder.start();
-    setIsRecording(true);
-    setStatus('Recording...');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      chunksRef.current = [];
+      recorder.ondataavailable = (e) => e.data.size > 0 && chunksRef.current.push(e.data);
+      recorderRef.current = recorder;
+      recorder.start();
+      setIsRecording(true);
+      setStatus('Recording microphone...');
+
+      // Live mic level meter
+      const ctx = new AudioContext();
+      meterCtxRef.current = ctx;
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      const tick = () => {
+        analyser.getByteTimeDomainData(data);
+        let peak = 0;
+        for (let i = 0; i < data.length; i++) {
+          const v = Math.abs(data[i] - 128) / 128;
+          if (v > peak) peak = v;
+        }
+        setMicLevel(Math.min(100, Math.round(peak * 180)));
+        meterAnimRef.current = requestAnimationFrame(tick);
+      };
+      tick();
+    } catch (err: any) {
+      setStatus(`Mic Error: ${err?.message ?? err}`);
+    }
   }
 
   async function stopRecordingAndTranscribe() {
     const recorder = recorderRef.current;
     if (!recorder) return;
 
+    stopMicMeter();
     await new Promise<void>((resolve) => {
       recorder.onstop = () => resolve();
       recorder.stop();
@@ -70,9 +158,12 @@ export default function App() {
 
   async function runAsrOnBlob(blob: Blob) {
     try {
-      setStatus('Transcribing locally...');
+      setStatus('Transcribing in background worker...');
       const audio = await decodeAudioTo16kHz(blob);
-      const prompt = useDomainPrompt ? DOMAIN_PROMPT : undefined;
+      const quality = analyzeAudioQuality(audio);
+      setAudioQuality(quality);
+
+      const prompt = useDomainPrompt ? domainPrompt : undefined;
       const res = await engineRef.current.transcribe(audio, 16000, prompt);
 
       if (res.isSilence) {
@@ -80,10 +171,11 @@ export default function App() {
         setEditableTranscript('');
       } else {
         setRawTranscript(res.text);
-        setEditableTranscript(res.text);
+        const formatted = useUnitFormatting ? formatSolarUnits(res.text) : res.text;
+        setEditableTranscript(formatted);
       }
       setAsrLatency(res.latencyMs);
-      setStatus('Ready (100% Offline in Browser)');
+      setStatus('Ready (100% On-Device)');
     } catch (err: any) {
       setStatus(`ASR Error: ${err?.message ?? err}`);
     }
@@ -91,14 +183,14 @@ export default function App() {
 
   async function handleSpeak(textToSpeak: string) {
     try {
-      setStatus('Normalizing & synthesizing speech locally...');
+      setStatus('Normalizing & synthesizing speech...');
       const norm = normalizeForSpeech(textToSpeak);
       setNormalizedText(norm);
-      const res = await engineRef.current.synthesize(norm);
+      const res = await engineRef.current.synthesize(norm, { voice: voiceId, speed });
       setTtsLatency(res.latencyMs);
       setStatus('Playing audio...');
       engineRef.current.playAudio(res.audio, res.sampleRate, () =>
-        setStatus('Ready (100% Offline in Browser)')
+        setStatus('Ready (100% On-Device)')
       );
     } catch (err: any) {
       setStatus(`TTS Error: ${err?.message ?? err}`);
@@ -108,116 +200,295 @@ export default function App() {
   async function handleSendToAgent() {
     const msg = editableTranscript.trim();
     if (!msg) return;
-    setHistory((h) => [...h, { role: 'user', text: msg }]);
+    const now = new Date().toLocaleTimeString();
+    setHistory((h) => [...h, { role: 'user', text: msg, time: now }]);
     const reply = await agentRef.current.sendMessage({ sessionId: 'demo-1', message: msg });
-    setHistory((h) => [...h, { role: 'agent', text: reply.response }]);
+    setHistory((h) => [
+      ...h,
+      { role: 'agent', text: reply.response, time: new Date().toLocaleTimeString() },
+    ]);
     await handleSpeak(reply.response);
   }
 
-  return (
-    <div style={{ maxWidth: 800, margin: '2rem auto', fontFamily: 'sans-serif', padding: '0 1rem' }}>
-      <h1>SolYield Offline AI Voice Interface</h1>
-      <p>
-        <strong>Status:</strong> {status}
-      </p>
+  function exportSessionLog() {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      offlineMode: !isOnline,
+      coldStartMs,
+      lastAsrLatencyMs: asrLatency,
+      lastTtsLatencyMs: ttsLatency,
+      domainPromptUsed: useDomainPrompt ? domainPrompt : null,
+      history,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `solyield-field-log-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
-      <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
-        <button onClick={ensureInit}>Initialize Models</button>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <input
-            type="checkbox"
-            checked={useDomainPrompt}
-            onChange={(e) => setUseDomainPrompt(e.target.checked)}
-          />
-          Use Solar Domain Prompt (uncheck for Baseline)
-        </label>
+  const criticalTokens = extractCriticalTokens(editableTranscript);
+
+  return (
+    <div className="app-shell">
+      <div className="header">
+        <div>
+          <h1 className="title">SolYield Offline Voice Interface</h1>
+          <p className="subtitle">On-device Whisper ASR + Technical Normalizer + Kokoro TTS</p>
+        </div>
+        <span className={`badge ${isOnline ? 'online' : 'offline'}`}>
+          {isOnline ? 'Browser Online (Local Inference)' : 'Offline Mode Active (0 Network)'}
+        </span>
       </div>
 
-      <div style={{ display: 'flex', gap: 8, marginBottom: 20 }}>
-        <button onClick={() => setTab('asr')}>1. ASR Playground</button>
-        <button onClick={() => setTab('tts')}>2. TTS Playground</button>
-        <button onClick={() => setTab('chat')}>3. Push-to-Talk</button>
+      <div className="telemetry-bar">
+        <div className="metric-card">
+          <div className="metric-label">Engine Status</div>
+          <div className="metric-value" style={{ fontSize: '0.88rem' }}>{status}</div>
+        </div>
+        <div className="metric-card">
+          <div className="metric-label">Cold Start</div>
+          <div className="metric-value">{coldStartMs !== null ? `${coldStartMs} ms` : '—'}</div>
+        </div>
+        <div className="metric-card">
+          <div className="metric-label">Last ASR Latency</div>
+          <div className="metric-value">{asrLatency !== null ? `${asrLatency} ms` : '—'}</div>
+        </div>
+        <div className="metric-card">
+          <div className="metric-label">Last TTS Latency</div>
+          <div className="metric-value">{ttsLatency !== null ? `${ttsLatency} ms` : '—'}</div>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <div className="row">
+            <button className="primary" onClick={ensureInit}>
+              Initialize Models
+            </button>
+            <button onClick={() => setShowGlossary((s) => !s)}>
+              {showGlossary ? 'Hide Domain Glossary' : 'Edit Domain Glossary'}
+            </button>
+          </div>
+          <div className="row">
+            <label className="row" style={{ fontSize: '0.88rem' }}>
+              <input
+                type="checkbox"
+                checked={useDomainPrompt}
+                onChange={(e) => setUseDomainPrompt(e.target.checked)}
+              />
+              Solar Domain Prompt
+            </label>
+            <label className="row" style={{ fontSize: '0.88rem' }}>
+              <input
+                type="checkbox"
+                checked={useUnitFormatting}
+                onChange={(e) => setUseUnitFormatting(e.target.checked)}
+              />
+              Conservative Unit Format
+            </label>
+          </div>
+        </div>
+
+        {showGlossary && (
+          <div style={{ marginTop: '0.85rem' }}>
+            <label style={{ fontSize: '0.82rem', color: 'var(--muted)' }}>
+              Editable Solar Context / Biasing Terms (uncheck above for Baseline):
+            </label>
+            <input
+              type="text"
+              value={domainPrompt}
+              onChange={(e) => setDomainPrompt(e.target.value)}
+              style={{ marginTop: '0.35rem' }}
+            />
+          </div>
+        )}
+      </div>
+
+      <div className="tabs">
+        <button className={tab === 'asr' ? 'tab-active' : ''} onClick={() => setTab('asr')}>
+          1. ASR Playground
+        </button>
+        <button className={tab === 'tts' ? 'tab-active' : ''} onClick={() => setTab('tts')}>
+          2. TTS Playground
+        </button>
+        <button className={tab === 'chat' ? 'tab-active' : ''} onClick={() => setTab('chat')}>
+          3. Push-to-Talk
+        </button>
       </div>
 
       {tab === 'asr' && (
-        <div>
-          <h2>ASR Playground (Speech → Text)</h2>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+        <div className="card">
+          <h2 style={{ marginTop: 0 }}>ASR Playground (Speech → Text)</h2>
+          <div className="row">
             {!isRecording ? (
-              <button onClick={startRecording}>Record Mic</button>
+              <button className="primary" onClick={startRecording}>
+                Record Mic
+              </button>
             ) : (
-              <button onClick={stopRecordingAndTranscribe}>Stop & Transcribe</button>
+              <button className="danger" onClick={stopRecordingAndTranscribe}>
+                Stop & Transcribe
+              </button>
             )}
             <input
               type="file"
               accept="audio/*"
               onChange={(e) => e.target.files?.[0] && runAsrOnBlob(e.target.files[0])}
             />
+            {audioQuality && (
+              <span className={`badge ${audioQuality.isSilent || audioQuality.isClipped ? 'warn' : 'offline'}`}>
+                Mic Health: {audioQuality.label}
+              </span>
+            )}
           </div>
-          <p>
-            <strong>Automatic Transcript:</strong> {rawTranscript}
+
+          <div className="meter-track">
+            <div className="meter-fill" style={{ width: `${micLevel}%` }} />
+          </div>
+
+          <p style={{ fontSize: '0.9rem' }}>
+            <strong>Automatic Transcript (Raw):</strong> {rawTranscript || '—'}
           </p>
-          <p>
-            <strong>Latency:</strong> {asrLatency !== null ? `${asrLatency} ms` : '—'}
-          </p>
+
+          <label style={{ fontSize: '0.82rem', color: 'var(--muted)' }}>
+            Editable Transcript (confirm before sending):
+          </label>
           <textarea
             rows={3}
-            style={{ width: '100%' }}
             value={editableTranscript}
             onChange={(e) => setEditableTranscript(e.target.value)}
-            placeholder="Editable transcript..."
+            placeholder="Transcribed speech appears here..."
+            style={{ marginTop: '0.35rem' }}
           />
+
+          {criticalTokens.length > 0 && (
+            <div style={{ marginTop: '0.75rem' }}>
+              <span style={{ fontSize: '0.8rem', color: 'var(--muted)' }}>
+                Safety & Numeric Verification:
+              </span>
+              <div className="pill-list">
+                {criticalTokens.map((tok, i) => (
+                  <span key={i} className={`token-pill ${tok.kind}`}>
+                    {tok.kind.toUpperCase()}: {tok.value}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
       {tab === 'tts' && (
-        <div>
-          <h2>TTS Playground (Text → Speech)</h2>
+        <div className="card">
+          <h2 style={{ marginTop: 0 }}>TTS Playground (Text → Speech)</h2>
+
+          <div className="pill-list" style={{ marginBottom: '0.75rem' }}>
+            {TTS_PRESETS.map((p) => (
+              <button key={p.label} onClick={() => setTtsInput(p.text)}>
+                {p.label}
+              </button>
+            ))}
+          </div>
+
           <textarea
             rows={3}
-            style={{ width: '100%', marginBottom: 8 }}
             value={ttsInput}
             onChange={(e) => setTtsInput(e.target.value)}
           />
-          <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-            <button onClick={() => handleSpeak(ttsInput)}>Normalize & Speak</button>
-            <button onClick={() => engineRef.current.cancel()}>Stop Audio</button>
+
+          <div className="row" style={{ marginTop: '0.75rem' }}>
+            <div style={{ minWidth: 180 }}>
+              <select value={voiceId} onChange={(e) => setVoiceId(e.target.value)}>
+                {VOICES.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <label className="row" style={{ fontSize: '0.85rem' }}>
+              Speed ({speed.toFixed(2)}×)
+              <input
+                type="range"
+                min="0.75"
+                max="1.25"
+                step="0.05"
+                value={speed}
+                onChange={(e) => setSpeed(parseFloat(e.target.value))}
+              />
+            </label>
+            <button className="primary" onClick={() => handleSpeak(ttsInput)}>
+              Normalize & Speak
+            </button>
+            <button className="danger" onClick={() => engineRef.current.cancel()}>
+              Stop Audio
+            </button>
           </div>
-          <p>
+
+          <p style={{ marginTop: '0.9rem', fontSize: '0.9rem' }}>
             <strong>Normalized Spoken Text:</strong> {normalizedText || '—'}
-          </p>
-          <p>
-            <strong>TTS Latency:</strong> {ttsLatency !== null ? `${ttsLatency} ms` : '—'}
           </p>
         </div>
       )}
 
       {tab === 'chat' && (
-        <div>
-          <h2>Push-to-Talk Conversation</h2>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+        <div className="card">
+          <h2 style={{ marginTop: 0 }}>Push-to-Talk Field Conversation</h2>
+          <div className="row">
             {!isRecording ? (
-              <button onClick={startRecording}>Push to Talk</button>
+              <button className="primary" onClick={startRecording}>
+                Push to Talk
+              </button>
             ) : (
-              <button onClick={stopRecordingAndTranscribe}>Stop Recording</button>
+              <button className="danger" onClick={stopRecordingAndTranscribe}>
+                Stop Recording
+              </button>
             )}
-            <button onClick={handleSendToAgent} disabled={!editableTranscript.trim()}>
+            <button
+              className="primary"
+              onClick={handleSendToAgent}
+              disabled={!editableTranscript.trim()}
+            >
               Confirm & Send to Agent
             </button>
-            <button onClick={() => engineRef.current.cancel()}>Stop Audio</button>
+            <button className="danger" onClick={() => engineRef.current.cancel()}>
+              Stop Audio
+            </button>
+            <button onClick={exportSessionLog} disabled={history.length === 0}>
+              Export Field Log (.json)
+            </button>
           </div>
+
+          <div className="meter-track">
+            <div className="meter-fill" style={{ width: `${micLevel}%` }} />
+          </div>
+
           <textarea
             rows={2}
-            style={{ width: '100%', marginBottom: 12 }}
             value={editableTranscript}
             onChange={(e) => setEditableTranscript(e.target.value)}
-            placeholder="Your transcribed speech appears here (edit if needed)..."
+            placeholder="Your transcribed speech appears here (verify & edit before sending)..."
           />
-          <div>
+
+          {criticalTokens.length > 0 && (
+            <div className="pill-list">
+              {criticalTokens.map((tok, i) => (
+                <span key={i} className={`token-pill ${tok.kind}`}>
+                  {tok.kind.toUpperCase()}: {tok.value}
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="chat-box">
             {history.map((item, idx) => (
-              <p key={idx}>
-                <strong>{item.role === 'user' ? 'Technician' : 'Agent'}:</strong> {item.text}
-              </p>
+              <div key={idx} className={`chat-msg ${item.role}`}>
+                <strong>{item.role === 'user' ? 'Technician' : 'Solar Agent'}</strong>{' '}
+                <span style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>({item.time})</span>
+                <div>{item.text}</div>
+              </div>
             ))}
           </div>
         </div>
