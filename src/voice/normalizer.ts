@@ -18,8 +18,9 @@ export function normalizeForSpeech(input: string): string {
   // 1. Strip Markdown symbols (*, _, `) while keeping words
   text = text.replace(/[*_`~#]+/g, '');
 
-  // 2. Expand currency like INR 12,500
+  // 2. Expand currency like INR 12,500 or USD 150 / $150
   text = text.replace(/\bINR\s*([\d,]+(?:\.\d+)?)/gi, '$1 rupees');
+  text = text.replace(/(?:\bUSD\s*|\$)([\d,]+(?:\.\d+)?)/gi, '$1 dollars');
 
   // 3. Preserve leading-zero numbers (e.g. alarm 039 -> alarm zero three nine)
   text = text.replace(/\b(0\d+)\b/g, (match) =>
@@ -45,4 +46,11 @@ export function normalizeForSpeech(input: string): string {
   }
 
   return text.replace(/\s+/g, ' ').trim();
+}
+
+export function splitIntoSentences(text: string): string[] {
+  return text
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 }

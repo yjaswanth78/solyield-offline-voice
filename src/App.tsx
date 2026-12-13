@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { analyzeAudioQuality, decodeAudioTo16kHz, type AudioQualityReport } from './utils/audio';
 import { MockSolarAgent } from './voice/mockAgent';
-import { normalizeForSpeech } from './voice/normalizer';
+import { normalizeForSpeech, splitIntoSentences } from './voice/normalizer';
 import { extractCriticalTokens, formatSolarUnits } from './voice/postProcessor';
+import { runVoiceDiagnostics, type SelfTestResult } from './voice/selfTest';
 import { OfflineVoiceEngine } from './voice/voiceEngine';
 
-type Tab = 'asr' | 'tts' | 'chat';
+type Tab = 'asr' | 'tts' | 'chat' | 'tests';
 
 const DEFAULT_DOMAIN_PROMPT =
   'Solar PV plant, inverter, MPPT, string, kW, kWh, kWp, MWp, VDC, VAC, BESS, SOC, PV-1024, BESS-07, alarm 039.';
@@ -44,8 +45,10 @@ export default function App() {
   const chunksRef = useRef<Blob[]>([]);
   const meterAnimRef = useRef<number | null>(null);
   const meterCtxRef = useRef<AudioContext | null>(null);
+  const ttsCancelRef = useRef(false);
 
   const [tab, setTab] = useState<Tab>('asr');
+  const [testResults, setTestResults] = useState<SelfTestResult[]>([]);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [status, setStatus] = useState('Idle — click Initialize or run any mode');
   const [coldStartMs, setColdStartMs] = useState<number | null>(null);
@@ -183,18 +186,54 @@ export default function App() {
 
   async function handleSpeak(textToSpeak: string) {
     try {
-      setStatus('Normalizing & synthesizing speech...');
+      ttsCancelRef.current = false;
+      engineRef.current.cancel();
+      setStatus('Normalizing & streaming speech...');
       const norm = normalizeForSpeech(textToSpeak);
       setNormalizedText(norm);
-      const res = await engineRef.current.synthesize(norm, { voice: voiceId, speed });
-      setTtsLatency(res.latencyMs);
-      setStatus('Playing audio...');
-      engineRef.current.playAudio(res.audio, res.sampleRate, () =>
-        setStatus('Ready (100% On-Device)')
-      );
+
+      const sentences = splitIntoSentences(norm);
+      if (sentences.length === 0) return;
+
+      const totalStart = performance.now();
+      let nextPromise = engineRef.current.synthesize(sentences[0], {
+        voice: voiceId,
+        speed,
+      });
+
+      for (let i = 0; i < sentences.length; i++) {
+        if (ttsCancelRef.current) break;
+        const audioRes = await nextPromise;
+        if (ttsCancelRef.current) break;
+
+        if (i === 0) {
+          setTtsLatency(Math.round(performance.now() - totalStart));
+        }
+
+        // Pre-synthesize the next sentence while the current one plays
+        if (i + 1 < sentences.length) {
+          nextPromise = engineRef.current.synthesize(sentences[i + 1], {
+            voice: voiceId,
+            speed,
+          });
+        }
+
+        setStatus(`Speaking (${i + 1}/${sentences.length})...`);
+        await new Promise<void>((resolve) => {
+          engineRef.current.playAudio(audioRes.audio, audioRes.sampleRate, resolve);
+        });
+      }
+
+      setStatus('Ready (100% On-Device)');
     } catch (err: any) {
       setStatus(`TTS Error: ${err?.message ?? err}`);
     }
+  }
+
+  function handleStopAudio() {
+    ttsCancelRef.current = true;
+    engineRef.current.cancel();
+    setStatus('Ready (100% On-Device)');
   }
 
   async function handleSendToAgent() {
@@ -317,6 +356,9 @@ export default function App() {
         <button className={tab === 'chat' ? 'tab-active' : ''} onClick={() => setTab('chat')}>
           3. Push-to-Talk
         </button>
+        <button className={tab === 'tests' ? 'tab-active' : ''} onClick={() => setTab('tests')}>
+          4. Diagnostics & Tests
+        </button>
       </div>
 
       {tab === 'asr' && (
@@ -422,7 +464,7 @@ export default function App() {
             <button className="primary" onClick={() => handleSpeak(ttsInput)}>
               Normalize & Speak
             </button>
-            <button className="danger" onClick={() => engineRef.current.cancel()}>
+            <button className="danger" onClick={handleStopAudio}>
               Stop Audio
             </button>
           </div>
@@ -453,7 +495,7 @@ export default function App() {
             >
               Confirm & Send to Agent
             </button>
-            <button className="danger" onClick={() => engineRef.current.cancel()}>
+            <button className="danger" onClick={handleStopAudio}>
               Stop Audio
             </button>
             <button onClick={exportSessionLog} disabled={history.length === 0}>
@@ -491,6 +533,53 @@ export default function App() {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {tab === 'tests' && (
+        <div className="card">
+          <h2 style={{ marginTop: 0 }}>Built-in Normalization & Safety Diagnostics</h2>
+          <p style={{ fontSize: '0.9rem', color: 'var(--muted)' }}>
+            Verifies unit precedence, leading-zero preservation, negative signs, Markdown stripping,
+            and non-solar overcorrection protection offline.
+          </p>
+          <button
+            className="primary"
+            onClick={() => setTestResults(runVoiceDiagnostics())}
+          >
+            Run All Self-Tests
+          </button>
+
+          {testResults.length > 0 && (
+            <div style={{ marginTop: '1rem' }}>
+              <p>
+                <strong>
+                  Passed: {testResults.filter((r) => r.passed).length} / {testResults.length}
+                </strong>
+              </p>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                {testResults.map((r, i) => (
+                  <div
+                    key={i}
+                    style={{
+                      padding: '0.6rem 0.8rem',
+                      borderRadius: 8,
+                      border: '1px solid var(--card-border)',
+                      background: '#0b1120',
+                    }}
+                  >
+                    <span className={`badge ${r.passed ? 'offline' : 'warn'}`} style={{ marginRight: 8 }}>
+                      {r.passed ? 'PASS' : 'FAIL'}
+                    </span>
+                    <strong>{r.name}</strong>
+                    <div style={{ fontSize: '0.82rem', color: 'var(--muted)', marginTop: 4 }}>
+                      Output: <code>{r.actual}</code>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
