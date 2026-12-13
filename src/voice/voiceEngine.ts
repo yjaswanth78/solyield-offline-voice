@@ -113,7 +113,7 @@ export class OfflineVoiceEngine implements VoiceEngine {
     onEnded?: () => void
   ): Promise<void> {
     this.cancel();
-    this.audioCtx = new AudioContext({ sampleRate });
+    this.audioCtx = new AudioContext();
     if (this.audioCtx.state === 'suspended') {
       await this.audioCtx.resume();
     }

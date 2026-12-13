@@ -15,28 +15,20 @@ export class AsrEngine {
 
     const progress_callback = (info: any) => {
       if (info?.status === 'progress' && typeof info.progress === 'number') {
-        onProgress?.(`Loading Whisper ASR: ${Math.round(info.progress)}%`);
+        const pct = Math.round(info.progress);
+        onProgress?.(
+          pct >= 100
+            ? 'Compiling Whisper ONNX runtime...'
+            : `Downloading Whisper ASR: ${pct}%`
+        );
       }
     };
 
-    try {
-      const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
-      this.transcriber = await pipeline(
-        'automatic-speech-recognition',
-        this.modelId,
-        {
-          dtype: 'q8',
-          device: hasWebGpu ? 'webgpu' : 'wasm',
-          progress_callback,
-        }
-      );
-    } catch {
-      this.transcriber = await pipeline(
-        'automatic-speech-recognition',
-        this.modelId,
-        { dtype: 'q8', device: 'wasm', progress_callback }
-      );
-    }
+    this.transcriber = await pipeline(
+      'automatic-speech-recognition',
+      this.modelId,
+      { dtype: 'q8', device: 'wasm', progress_callback }
+    );
   }
 
   async transcribe(

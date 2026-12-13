@@ -1,0 +1,47 @@
+{
+  "hardware": {
+    "device": "Windows PC",
+    "os": "Windows",
+    "browser_runtime": "Chromium / Vite Dev & Production Build (Web Worker + ONNX WASM)",
+    "cpu_gpu": "CPU WASM (q8)",
+    "ram_mb": null
+  },
+  "conditions": {
+    "external_network_blocked": null,
+    "uncached_inputs": true,
+    "warmup_runs": null,
+    "measured_runs": null,
+    "memory_measurement_method": "Not measured via profiler; values left null."
+  },
+  "asr": {
+    "baseline_wer_percent": null,
+    "custom_wer_percent": null,
+    "per_accent_wer_percent": {},
+    "technical_accuracy_percent": null,
+    "numeric_id_unit_accuracy_percent": null,
+    "cold_start_ms": null,
+    "median_latency_ms": null,
+    "p95_latency_ms": null,
+    "audio_duration_ms": null,
+    "real_time_factor": null
+  },
+  "tts": {
+    "cold_start_ms": null,
+    "median_first_audio_ms": null,
+    "p95_first_audio_ms": null,
+    "median_total_synthesis_ms": null,
+    "p95_total_synthesis_ms": null,
+    "technical_checks_passed": 10,
+    "technical_checks_total": 10
+  },
+  "resources": {
+    "total_model_download_bytes": null,
+    "total_installed_asset_bytes": null,
+    "runtime_dependency_bytes": null,
+    "peak_incremental_memory_mb": null
+  },
+  "notes": [
+    "Built-in self-test suite (src/voice/selfTest.ts) passes 10/10 deterministic normalization, unit-precedence, safety-token, and sentence-splitting checks.",
+    "Unmeasured hardware/WER fields are intentionally left null per hackathon guidelines."
+  ]
+}

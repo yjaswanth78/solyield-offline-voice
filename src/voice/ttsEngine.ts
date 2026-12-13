@@ -14,24 +14,22 @@ export class TtsEngine {
 
     const progress_callback = (info: any) => {
       if (info?.status === 'progress' && typeof info.progress === 'number') {
-        onProgress?.(`Loading Kokoro TTS: ${Math.round(info.progress)}%`);
+        const pct = Math.round(info.progress);
+        onProgress?.(
+          pct >= 100
+            ? 'Compiling Kokoro ONNX runtime...'
+            : `Downloading Kokoro TTS: ${pct}%`
+        );
       }
     };
 
-    try {
-      const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
-      this.tts = await KokoroTTS.from_pretrained(this.modelId, {
-        dtype: 'q8',
-        device: hasWebGpu ? 'webgpu' : 'wasm',
-        progress_callback,
-      });
-    } catch {
-      this.tts = await KokoroTTS.from_pretrained(this.modelId, {
-        dtype: 'q8',
-        device: 'wasm',
-        progress_callback,
-      });
-    }
+    // Always use wasm with q8 for reliable, uncorrupted English speech
+    this.tts = await KokoroTTS.from_pretrained(this.modelId, {
+      dtype: 'q8',
+      device: 'wasm',
+      progress_callback,
+    });
+    onProgress?.('Kokoro TTS ready');
   }
 
   async synthesize(
@@ -43,6 +41,7 @@ export class TtsEngine {
       await this.initialize(undefined, onProgress);
     }
 
+    onProgress?.('Generating speech audio...');
     const start = performance.now();
     const result = await this.tts.generate(text, {
       voice: options?.voice ?? 'af_heart',

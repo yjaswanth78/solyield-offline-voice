@@ -1,0 +1,55 @@
+{
+  "models": [
+    {
+      "role": "asr",
+      "name": "onnx-community/whisper-tiny.en",
+      "version_or_revision": "main (q8 ONNX)",
+      "format": "ONNX",
+      "quantization": "q8",
+      "source_url": "https://huggingface.co/onnx-community/whisper-tiny.en",
+      "sha256": "",
+      "download_bytes": null,
+      "installed_bytes": null,
+      "license_spdx_or_terms": "MIT",
+      "runtime": "@huggingface/transformers (ONNX Runtime Web / WASM)",
+      "android_binding": "whisper.rn (whisper.cpp) or onnxruntime-react-native",
+      "ios_binding": "whisper.rn (whisper.cpp) or onnxruntime-react-native",
+      "expo_hermes_notes": "Requires Expo Development Build / Prebuild (not Expo Go). VoiceEngine interface isolates audio capture and inference from React UI."
+    },
+    {
+      "role": "tts",
+      "name": "onnx-community/Kokoro-82M-v1.0-ONNX",
+      "version_or_revision": "main (q8 ONNX)",
+      "format": "ONNX",
+      "quantization": "q8",
+      "source_url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX",
+      "sha256": "",
+      "download_bytes": null,
+      "installed_bytes": null,
+      "license_spdx_or_terms": "Apache-2.0",
+      "runtime": "kokoro-js (ONNX Runtime Web / WASM)",
+      "android_binding": "sherpa-onnx or onnxruntime-react-native",
+      "ios_binding": "sherpa-onnx or onnxruntime-react-native",
+      "expo_hermes_notes": "Model weights (~86 MB q8) can be downloaded on-demand into app documentDirectory and loaded via native ONNX Runtime."
+    }
+  ],
+  "dependencies_and_voices": [
+    {
+      "name": "@huggingface/transformers",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "kokoro-js",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "Kokoro voices (af_heart, af_bella, am_adam, bf_emma, bm_george)",
+      "license": "Apache-2.0"
+    }
+  ],
+  "known_limitations": [
+    "First-time initialization downloads ONNX weights into browser cache and compiles WASM runtime (~15-30s cold start).",
+    "Desktop browser WASM performance is not a direct proxy for mobile ARM CPU/NPU latency.",
+    "Accent coverage and hidden test-set WER require evaluation on consented multi-accent recordings."
+  ]
+}

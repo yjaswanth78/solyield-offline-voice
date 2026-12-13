@@ -4,6 +4,7 @@ import { MockSolarAgent } from './voice/mockAgent';
 import { normalizeForSpeech, splitIntoSentences } from './voice/normalizer';
 import { extractCriticalTokens, formatSolarUnits } from './voice/postProcessor';
 import { runVoiceDiagnostics, type SelfTestResult } from './voice/selfTest';
+import { BENCHMARK_SCRIPTS, computeWer } from './voice/wer';
 import { OfflineVoiceEngine } from './voice/voiceEngine';
 
 type Tab = 'asr' | 'tts' | 'chat' | 'tests';
@@ -49,6 +50,7 @@ export default function App() {
 
   const [tab, setTab] = useState<Tab>('asr');
   const [testResults, setTestResults] = useState<SelfTestResult[]>([]);
+  const [selectedScriptId, setSelectedScriptId] = useState(BENCHMARK_SCRIPTS[0].id);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [status, setStatus] = useState('Idle — click Initialize or run any mode');
   const [coldStartMs, setColdStartMs] = useState<number | null>(null);
@@ -519,12 +521,27 @@ export default function App() {
           />
 
           {criticalTokens.length > 0 && (
-            <div className="pill-list">
-              {criticalTokens.map((tok, i) => (
-                <span key={i} className={`token-pill ${tok.kind}`}>
-                  {tok.kind.toUpperCase()}: {tok.value}
-                </span>
-              ))}
+            <div style={{ marginTop: '0.75rem' }}>
+              <div className="pill-list">
+                {criticalTokens.map((tok, i) => (
+                  <span key={i} className={`token-pill ${tok.kind}`}>
+                    {tok.kind.toUpperCase()}: {tok.value}
+                  </span>
+                ))}
+              </div>
+              <div
+                style={{
+                  marginTop: '0.6rem',
+                  padding: '0.6rem 0.8rem',
+                  borderRadius: 8,
+                  background: '#0b1120',
+                  border: '1px solid var(--card-border)',
+                  fontSize: '0.82rem',
+                }}
+              >
+                <strong>Structured Field Ticket Preview:</strong>{' '}
+                {criticalTokens.map((t) => `${t.kind}=${t.value}`).join(' | ')}
+              </div>
             </div>
           )}
 
@@ -542,16 +559,66 @@ export default function App() {
 
       {tab === 'tests' && (
         <div className="card">
-          <h2 style={{ marginTop: 0 }}>Built-in Normalization & Safety Diagnostics</h2>
+          <h2 style={{ marginTop: 0 }}>Built-in Normalization & Live WER Benchmark</h2>
           <p style={{ fontSize: '0.9rem', color: 'var(--muted)' }}>
-            Verifies unit precedence, leading-zero preservation, negative signs, Markdown stripping,
-            and non-solar overcorrection protection offline.
+            1) Run unit tests on normalization & safety rules. 2) Score your latest ASR transcript
+            against a reference script using Word Error Rate (WER).
           </p>
+
+          <div
+            style={{
+              padding: '0.85rem',
+              borderRadius: 8,
+              background: '#0b1120',
+              border: '1px solid var(--card-border)',
+              marginBottom: '1rem',
+            }}
+          >
+            <strong style={{ fontSize: '0.92rem' }}>Live ASR WER Scorer (Post-Inference Only)</strong>
+            <div style={{ marginTop: '0.5rem' }}>
+              <select
+                value={selectedScriptId}
+                onChange={(e) => setSelectedScriptId(e.target.value)}
+              >
+                {BENCHMARK_SCRIPTS.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {(() => {
+              const script =
+                BENCHMARK_SCRIPTS.find((s) => s.id === selectedScriptId) ??
+                BENCHMARK_SCRIPTS[0];
+              const wer = editableTranscript.trim()
+                ? computeWer(script.reference, editableTranscript)
+                : null;
+              return (
+                <div style={{ marginTop: '0.6rem', fontSize: '0.85rem' }}>
+                  <div>
+                    <strong>Reference:</strong> {script.reference}
+                  </div>
+                  <div style={{ marginTop: 4 }}>
+                    <strong>Your Latest Transcript:</strong> {editableTranscript || '— (record in ASR tab first)'}
+                  </div>
+                  {wer && (
+                    <div style={{ marginTop: 6 }}>
+                      <span className={`badge ${wer.werPercent <= 15 ? 'offline' : 'online'}`}>
+                        WER: {wer.werPercent}% ({wer.edits} edits / {wer.refWords} words)
+                      </span>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+
           <button
             className="primary"
             onClick={() => setTestResults(runVoiceDiagnostics())}
           >
-            Run All Self-Tests
+            Run All Normalization Self-Tests
           </button>
 
           {testResults.length > 0 && (
